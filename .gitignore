@@ -23,3 +23,6 @@ Release/
 # OS files
 .DS_Store
 Thumbs.db
+
+# python test
+pytest

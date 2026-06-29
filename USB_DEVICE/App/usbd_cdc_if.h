@@ -65,6 +65,20 @@
   */
 
 /* USER CODE BEGIN EXPORTED_TYPES */
+#define USBCDC_FRAME_SOF      0xA5u
+#define USBCDC_MAX_PAYLOAD    32u
+
+#define USBCDC_CMD_PING       0x01u
+#define USBCDC_CMD_LED_SET    0x02u
+#define USBCDC_CMD_ECHO       0x03u
+#define USBCDC_CMD_STATUS     0x04u
+
+typedef struct
+{
+  uint8_t cmd;
+  uint8_t len;
+  uint8_t payload[USBCDC_MAX_PAYLOAD];
+} USBCDC_Frame_t;
 
 /* USER CODE END EXPORTED_TYPES */
 
@@ -107,6 +121,8 @@ extern USBD_CDC_ItfTypeDef USBD_Interface_fops_FS;
   */
 
 uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len);
+void USBCDC_Service(void);
+uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len);
 
 /* USER CODE BEGIN EXPORTED_FUNCTIONS */
 

@@ -20,6 +20,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_cdc_if.h"
+#include <string.h>
 
 /* USER CODE BEGIN INCLUDE */
 
@@ -94,6 +95,10 @@ uint8_t UserRxBufferFS[APP_RX_DATA_SIZE];
 uint8_t UserTxBufferFS[APP_TX_DATA_SIZE];
 
 /* USER CODE BEGIN PRIVATE_VARIABLES */
+static USBCDC_Frame_t usbcdc_frame;
+static volatile uint8_t usbcdc_frame_ready = 0;
+static uint8_t usbcdc_parser_state = 0;
+static uint8_t usbcdc_payload_index = 0;
 
 /* USER CODE END PRIVATE_VARIABLES */
 
@@ -128,6 +133,8 @@ static int8_t CDC_Receive_FS(uint8_t* pbuf, uint32_t *Len);
 static int8_t CDC_TransmitCplt_FS(uint8_t *pbuf, uint32_t *Len, uint8_t epnum);
 
 /* USER CODE BEGIN PRIVATE_FUNCTIONS_DECLARATION */
+static void USBCDC_ResetParser(void);
+static void USBCDC_ProcessByte(uint8_t byte);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -145,6 +152,62 @@ USBD_CDC_ItfTypeDef USBD_Interface_fops_FS =
 };
 
 /* Private functions ---------------------------------------------------------*/
+static void USBCDC_ResetParser(void)
+{
+  usbcdc_parser_state = 0;
+  usbcdc_payload_index = 0;
+}
+
+static void USBCDC_ProcessByte(uint8_t byte)
+{
+  switch (usbcdc_parser_state)
+  {
+    case 0:
+      if (byte == USBCDC_FRAME_SOF)
+      {
+        memset(&usbcdc_frame, 0, sizeof(usbcdc_frame));
+        usbcdc_parser_state = 1;
+      }
+      break;
+
+    case 1:
+      usbcdc_frame.cmd = byte;
+      usbcdc_parser_state = 2;
+      break;
+
+    case 2:
+      usbcdc_frame.len = byte;
+      if (usbcdc_frame.len > USBCDC_MAX_PAYLOAD)
+      {
+        USBCDC_ResetParser();
+      }
+      else if (usbcdc_frame.len == 0u)
+      {
+        usbcdc_frame_ready = 1;
+        USBCDC_ResetParser();
+      }
+      else
+      {
+        usbcdc_payload_index = 0;
+        usbcdc_parser_state = 3;
+      }
+      break;
+
+    case 3:
+      usbcdc_frame.payload[usbcdc_payload_index++] = byte;
+      if (usbcdc_payload_index >= usbcdc_frame.len)
+      {
+        usbcdc_frame_ready = 1;
+        USBCDC_ResetParser();
+      }
+      break;
+
+    default:
+      USBCDC_ResetParser();
+      break;
+  }
+}
+
 /**
   * @brief  Initializes the CDC media low layer over the FS USB IP
   * @retval USBD_OK if all operations are OK else USBD_FAIL
@@ -261,6 +324,11 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
+  for (uint32_t i = 0; i < *Len; ++i)
+  {
+    USBCDC_ProcessByte(Buf[i]);
+  }
+
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
   USBD_CDC_ReceivePacket(&hUsbDeviceFS);
   return (USBD_OK);
@@ -290,6 +358,65 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len)
   result = USBD_CDC_TransmitPacket(&hUsbDeviceFS);
   /* USER CODE END 7 */
   return result;
+}
+
+void USBCDC_Service(void)
+{
+  if (!usbcdc_frame_ready)
+  {
+    return;
+  }
+
+  usbcdc_frame_ready = 0;
+
+  switch (usbcdc_frame.cmd)
+  {
+    case USBCDC_CMD_PING:
+      USBCDC_SendFrame(USBCDC_CMD_PING, (const uint8_t *)"OK", 2);
+      break;
+
+    case USBCDC_CMD_LED_SET:
+      if (usbcdc_frame.len > 0u)
+      {
+        HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin,
+                          (usbcdc_frame.payload[0] != 0u) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+      }
+      USBCDC_SendFrame(USBCDC_CMD_STATUS, (const uint8_t *)"LED", 3);
+      break;
+
+    case USBCDC_CMD_ECHO:
+      USBCDC_SendFrame(USBCDC_CMD_ECHO, usbcdc_frame.payload, usbcdc_frame.len);
+      break;
+
+    case USBCDC_CMD_STATUS:
+    {
+      uint8_t status_payload[2] = {1u, (uint8_t)HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin)};
+      USBCDC_SendFrame(USBCDC_CMD_STATUS, status_payload, sizeof(status_payload));
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len)
+{
+  uint8_t frame[USBCDC_MAX_PAYLOAD + 3u];
+  if (len > USBCDC_MAX_PAYLOAD)
+  {
+    return USBD_FAIL;
+  }
+
+  frame[0] = USBCDC_FRAME_SOF;
+  frame[1] = cmd;
+  frame[2] = len;
+  if (len != 0u)
+  {
+    memcpy(&frame[3], payload, len);
+  }
+
+  return CDC_Transmit_FS(frame, (uint16_t)(3u + len));
 }
 
 /**
