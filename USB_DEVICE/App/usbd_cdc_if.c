@@ -464,6 +464,20 @@ void USBCDC_Service(void)
       uint16_t dac_value = Voltage_to_DAC(mV_value);
       SPI2_DAC_Write(dac_value, channel_index);
       USBCDC_SendFrame(USBCDC_DAC_SET, (const uint8_t *)usbcdc_frame.payload, 3);
+      break;
+    }
+    case USBCDC_ADC_READ:
+    {
+      int8_t read_times = usbcdc_frame.payload[0];
+      uint8_t adc_payload[2 * read_times];
+      for (int8_t i = 0; i < read_times; ++i) {
+        uint16_t adc_value = SPI_ADC_Read();
+        int16_t mV_value = ADC_to_Voltage(adc_value);
+        adc_payload[2 * i] = (uint8_t)(mV_value >> 8);
+        adc_payload[2 * i + 1] = (uint8_t)(mV_value & 0xFF);
+      }
+      USBCDC_SendFrame(USBCDC_ADC_READ, adc_payload, sizeof(adc_payload));
+      break;
     }
 
     default:
