@@ -72,6 +72,7 @@
 #define USBCDC_CMD_LED_SET    0x02u
 #define USBCDC_CMD_ECHO       0x03u
 #define USBCDC_CMD_STATUS     0x04u
+#define USBCDC_DAC_SET        0x05u
 
 typedef struct
 {

@@ -62,6 +62,13 @@
   */
 
 /* USER CODE BEGIN PRIVATE_DEFINES */
+#define   CS1_LOW           HAL_GPIO_WritePin(SPI2_CS1_GPIO_Port, SPI2_CS1_Pin, GPIO_PIN_RESET)
+#define   CS1_HIGH          HAL_GPIO_WritePin(SPI2_CS1_GPIO_Port, SPI2_CS1_Pin, GPIO_PIN_SET)
+#define   CS2_LOW           HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_RESET)
+#define   CS2_HIGH          HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_SET)
+
+#define DAC_RANGE_MV 5000
+
 /* USER CODE END PRIVATE_DEFINES */
 
 /**
@@ -113,6 +120,7 @@ static uint8_t usbcdc_payload_index = 0;
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
 /* USER CODE BEGIN EXPORTED_VARIABLES */
+extern SPI_HandleTypeDef hspi2;
 
 /* USER CODE END EXPORTED_VARIABLES */
 
@@ -134,6 +142,8 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *pbuf, uint32_t *Len, uint8_t epnum);
 /* USER CODE BEGIN PRIVATE_FUNCTIONS_DECLARATION */
 static void USBCDC_ResetParser(void);
 static void USBCDC_ProcessByte(uint8_t byte);
+uint16_t Voltage_to_DAC(int16_t value_mV);
+void SPI2_DAC_Write(uint16_t value, int channel);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -417,6 +427,14 @@ void USBCDC_Service(void)
       USBCDC_SendFrame(USBCDC_CMD_STATUS, status_payload, sizeof(status_payload));
       break;
     }
+    case USBCDC_DAC_SET:
+    {
+      uint8_t channel_index = usbcdc_frame.payload[0];
+      int16_t mV_value = (int16_t)(usbcdc_frame.payload[1] << 8 | usbcdc_frame.payload[2]);
+      uint16_t dac_value = Voltage_to_DAC(mV_value);
+      SPI2_DAC_Write(dac_value, channel_index);
+      USBCDC_SendFrame(USBCDC_DAC_SET, (const uint8_t *)usbcdc_frame.payload, 3);
+    }
 
     default:
       break;
@@ -440,6 +458,25 @@ uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len)
   }
 
   return CDC_Transmit_FS(frame, (uint16_t)(3u + len));
+}
+
+uint16_t Voltage_to_DAC(int16_t value_mV) {
+    double scaled = (value_mV + DAC_RANGE_MV) / (double)(DAC_RANGE_MV * 2);
+    return (uint16_t)(scaled * 65535);
+}
+
+void SPI2_DAC_Write(uint16_t value, int channel) {
+  if (channel == 0u) {
+    CS1_LOW;
+  } else if (channel == 1u) {
+    CS2_LOW;
+  }
+  HAL_SPI_Transmit(&hspi2, (uint8_t*)&value, 1, 100);
+  if (channel == 0u) {
+    CS1_HIGH;
+  } else if (channel == 1u) {
+    CS2_HIGH;
+  }
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
