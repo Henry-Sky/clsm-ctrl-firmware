@@ -121,10 +121,10 @@ extern USBD_CDC_ItfTypeDef USBD_Interface_fops_FS;
   */
 
 uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len);
-void USBCDC_Service(void);
-uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len);
 
 /* USER CODE BEGIN EXPORTED_FUNCTIONS */
+void USBCDC_Service(void);
+uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len);
 
 /* USER CODE END EXPORTED_FUNCTIONS */
 

@@ -20,10 +20,9 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_cdc_if.h"
-#include <string.h>
 
 /* USER CODE BEGIN INCLUDE */
-
+#include "main.h"
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -152,62 +151,6 @@ USBD_CDC_ItfTypeDef USBD_Interface_fops_FS =
 };
 
 /* Private functions ---------------------------------------------------------*/
-static void USBCDC_ResetParser(void)
-{
-  usbcdc_parser_state = 0;
-  usbcdc_payload_index = 0;
-}
-
-static void USBCDC_ProcessByte(uint8_t byte)
-{
-  switch (usbcdc_parser_state)
-  {
-    case 0:
-      if (byte == USBCDC_FRAME_SOF)
-      {
-        memset(&usbcdc_frame, 0, sizeof(usbcdc_frame));
-        usbcdc_parser_state = 1;
-      }
-      break;
-
-    case 1:
-      usbcdc_frame.cmd = byte;
-      usbcdc_parser_state = 2;
-      break;
-
-    case 2:
-      usbcdc_frame.len = byte;
-      if (usbcdc_frame.len > USBCDC_MAX_PAYLOAD)
-      {
-        USBCDC_ResetParser();
-      }
-      else if (usbcdc_frame.len == 0u)
-      {
-        usbcdc_frame_ready = 1;
-        USBCDC_ResetParser();
-      }
-      else
-      {
-        usbcdc_payload_index = 0;
-        usbcdc_parser_state = 3;
-      }
-      break;
-
-    case 3:
-      usbcdc_frame.payload[usbcdc_payload_index++] = byte;
-      if (usbcdc_payload_index >= usbcdc_frame.len)
-      {
-        usbcdc_frame_ready = 1;
-        USBCDC_ResetParser();
-      }
-      break;
-
-    default:
-      USBCDC_ResetParser();
-      break;
-  }
-}
-
 /**
   * @brief  Initializes the CDC media low layer over the FS USB IP
   * @retval USBD_OK if all operations are OK else USBD_FAIL
@@ -360,6 +303,86 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len)
   return result;
 }
 
+/**
+  * @brief  CDC_TransmitCplt_FS
+  *         Data transmitted callback
+  *
+  *         @note
+  *         This function is IN transfer complete callback used to inform user that
+  *         the submitted Data is successfully sent over USB.
+  *
+  * @param  Buf: Buffer of data to be received
+  * @param  Len: Number of data received (in bytes)
+  * @retval Result of the operation: USBD_OK if all operations are OK else USBD_FAIL
+  */
+static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
+{
+  uint8_t result = USBD_OK;
+  /* USER CODE BEGIN 13 */
+  UNUSED(Buf);
+  UNUSED(Len);
+  UNUSED(epnum);
+  /* USER CODE END 13 */
+  return result;
+}
+
+/* USER CODE BEGIN PRIVATE_FUNCTIONS_IMPLEMENTATION */
+static void USBCDC_ResetParser(void)
+{
+  usbcdc_parser_state = 0;
+  usbcdc_payload_index = 0;
+}
+
+static void USBCDC_ProcessByte(uint8_t byte)
+{
+  switch (usbcdc_parser_state)
+  {
+    case 0:
+      if (byte == USBCDC_FRAME_SOF)
+      {
+        memset(&usbcdc_frame, 0, sizeof(usbcdc_frame));
+        usbcdc_parser_state = 1;
+      }
+      break;
+
+    case 1:
+      usbcdc_frame.cmd = byte;
+      usbcdc_parser_state = 2;
+      break;
+
+    case 2:
+      usbcdc_frame.len = byte;
+      if (usbcdc_frame.len > USBCDC_MAX_PAYLOAD)
+      {
+        USBCDC_ResetParser();
+      }
+      else if (usbcdc_frame.len == 0u)
+      {
+        usbcdc_frame_ready = 1;
+        USBCDC_ResetParser();
+      }
+      else
+      {
+        usbcdc_payload_index = 0;
+        usbcdc_parser_state = 3;
+      }
+      break;
+
+    case 3:
+      usbcdc_frame.payload[usbcdc_payload_index++] = byte;
+      if (usbcdc_payload_index >= usbcdc_frame.len)
+      {
+        usbcdc_frame_ready = 1;
+        USBCDC_ResetParser();
+      }
+      break;
+
+    default:
+      USBCDC_ResetParser();
+      break;
+  }
+}
+
 void USBCDC_Service(void)
 {
   if (!usbcdc_frame_ready)
@@ -418,31 +441,6 @@ uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len)
 
   return CDC_Transmit_FS(frame, (uint16_t)(3u + len));
 }
-
-/**
-  * @brief  CDC_TransmitCplt_FS
-  *         Data transmitted callback
-  *
-  *         @note
-  *         This function is IN transfer complete callback used to inform user that
-  *         the submitted Data is successfully sent over USB.
-  *
-  * @param  Buf: Buffer of data to be received
-  * @param  Len: Number of data received (in bytes)
-  * @retval Result of the operation: USBD_OK if all operations are OK else USBD_FAIL
-  */
-static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
-{
-  uint8_t result = USBD_OK;
-  /* USER CODE BEGIN 13 */
-  UNUSED(Buf);
-  UNUSED(Len);
-  UNUSED(epnum);
-  /* USER CODE END 13 */
-  return result;
-}
-
-/* USER CODE BEGIN PRIVATE_FUNCTIONS_IMPLEMENTATION */
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
 
