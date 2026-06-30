@@ -86,6 +86,12 @@
 #define ALARM_REG			      0x20		// ALARM输出寄存器
 #define ALARM_H_TH_REG		  0x24		// ALARM高阈值和滞后寄存器
 #define ALARM_L_TH_REG		  0x28		// ALARM低阈值寄存器
+// ADC芯片宏
+#define   CS0_LOW           HAL_GPIO_WritePin(SPI1_CS0_GPIO_Port, SPI1_CS0_Pin, GPIO_PIN_RESET)
+#define   CS0_HIGH          HAL_GPIO_WritePin(SPI1_CS0_GPIO_Port, SPI1_CS0_Pin, GPIO_PIN_SET)
+#define   ADC_RST_LOW       HAL_GPIO_WritePin(ADC_RST_GPIO_Port, ADC_RST_Pin, GPIO_PIN_RESET)
+#define   ADC_RST_HIGH      HAL_GPIO_WritePin(ADC_RST_GPIO_Port, ADC_RST_Pin, GPIO_PIN_SET)
+#define   ADC_RVS           HAL_GPIO_ReadPin(ADC_RVS_GPIO_Port, ADC_RVS_Pin)
 
 /* USER CODE END PRIVATE_DEFINES */
 
@@ -138,6 +144,7 @@ static uint8_t usbcdc_payload_index = 0;
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
 /* USER CODE BEGIN EXPORTED_VARIABLES */
+extern SPI_HandleTypeDef hspi1;
 extern SPI_HandleTypeDef hspi2;
 
 /* USER CODE END EXPORTED_VARIABLES */
@@ -163,6 +170,10 @@ static void USBCDC_ProcessByte(uint8_t byte);
 uint16_t Voltage_to_DAC(int16_t value_mV);
 void SPI2_DAC_Write(uint16_t value, int channel);
 int16_t ADC_to_Voltage(uint16_t adc_value);
+uint16_t spi1_read_write_16bit(uint16_t txdata);
+void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data);
+uint16_t SPI_ADC_Read_Reg(uint8_t addr);
+uint16_t SPI_ADC_Read(void);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -501,6 +512,54 @@ void SPI2_DAC_Write(uint16_t value, int channel) {
 int16_t ADC_to_Voltage(uint16_t adc_value) {
   double scaled = (adc_value - 0x8000) / 32768.0;
   return (int16_t)(scaled * ADC_RANGE_MV);
+}
+
+uint16_t spi1_read_write_16bit(uint16_t txdata) {
+    uint16_t rxdata;
+    HAL_SPI_TransmitReceive(&hspi1, (uint8_t *)&txdata, (uint8_t *)&rxdata, 1, 1000);
+    return rxdata;
+}
+
+void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data) {
+  CS0_HIGH;
+  while(!ADC_RVS);
+  CS0_LOW;
+  spi1_read_write_16bit((0xD0<<8) | addr);
+	spi1_read_write_16bit(data);
+  CS0_HIGH;
+}
+
+uint16_t SPI_ADC_Read_Reg(uint8_t addr) {
+  uint16_t data;
+  while(!ADC_RVS);
+  CS0_LOW;
+  spi1_read_write_16bit((0xC8<<8)|addr);
+	spi1_read_write_16bit(0x0000);
+  CS0_HIGH;
+
+  while(!ADC_RVS);
+  CS0_LOW;
+	data = spi1_read_write_16bit(0x0000);
+  CS0_HIGH;
+
+  return data;
+}
+
+uint16_t SPI_ADC_Read(void) {
+  uint16_t data;
+  while (!ADC_RVS);
+  CS0_LOW;
+  data = spi1_read_write_16bit(0x0000);
+  CS0_HIGH;
+  return data;
+}
+
+void CM_ADC_Init(void) {
+  ADC_RST_LOW;
+  HAL_Delay(29);
+  ADC_RST_HIGH;
+  HAL_Delay(29);
+  SPI_ADC_Write_Reg(RANGE_SEL_REG, 0x0003); //  选择±5.12V的量程
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */

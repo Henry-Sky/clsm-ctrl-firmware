@@ -96,6 +96,7 @@ int main(void)
   MX_SPI2_Init();
   MX_SPI1_Init();
   /* USER CODE BEGIN 2 */
+  CM_ADC_Init();
 
   /* USER CODE END 2 */
 
@@ -266,8 +267,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : KEY_Pin ADC_RSV_Pin */
-  GPIO_InitStruct.Pin = KEY_Pin|ADC_RSV_Pin;
+  /*Configure GPIO pins : KEY_Pin ADC_RVS_Pin */
+  GPIO_InitStruct.Pin = KEY_Pin|ADC_RVS_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
