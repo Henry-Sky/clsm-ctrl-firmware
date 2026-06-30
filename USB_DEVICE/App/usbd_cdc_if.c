@@ -67,7 +67,25 @@
 #define   CS2_LOW           HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_RESET)
 #define   CS2_HIGH          HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_SET)
 
-#define DAC_RANGE_MV 5000
+#define DAC_RANGE_MV        5000    // DAC输出范围
+#define ADC_RANGE_MV        5120    // ADC输入范围
+
+// ADC宏定义
+#define ADC_RANGE_12288mV   0x0000
+#define ADC_RANGE_10240mV   0x0001
+#define ADC_RANGE_6144mV    0x0002
+#define ADC_RANGE_5120mV    0x0003
+#define ADC_RANGE_2560mV    0x0004
+// ADC寄存器地址定义
+#define DEVICE_ID_REG		    0x00		// 设备ID寄存器
+#define RST_PWRCTL_REG		  0x04		// 复位和电源控制寄存器
+#define SDI_CTL_REG			    0x08		// SDI数据输入控制寄存器
+#define SDO_CTL_REG			    0x0C		// SDO数据输入控制寄存器
+#define DATAOUT_CTL_REG		  0x10		// 数据输出控制寄存器
+#define RANGE_SEL_REG		    0x14		// 输入范围选择控制寄存器
+#define ALARM_REG			      0x20		// ALARM输出寄存器
+#define ALARM_H_TH_REG		  0x24		// ALARM高阈值和滞后寄存器
+#define ALARM_L_TH_REG		  0x28		// ALARM低阈值寄存器
 
 /* USER CODE END PRIVATE_DEFINES */
 
@@ -144,6 +162,7 @@ static void USBCDC_ResetParser(void);
 static void USBCDC_ProcessByte(uint8_t byte);
 uint16_t Voltage_to_DAC(int16_t value_mV);
 void SPI2_DAC_Write(uint16_t value, int channel);
+int16_t ADC_to_Voltage(uint16_t adc_value);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -477,6 +496,11 @@ void SPI2_DAC_Write(uint16_t value, int channel) {
   } else if (channel == 1u) {
     CS2_HIGH;
   }
+}
+
+int16_t ADC_to_Voltage(uint16_t adc_value) {
+  double scaled = (adc_value - 0x8000) / 32768.0;
+  return (int16_t)(scaled * ADC_RANGE_MV);
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */

@@ -63,6 +63,12 @@ void Error_Handler(void);
 #define SPI2_CS2_GPIO_Port GPIOC
 #define KEY_Pin GPIO_PIN_0
 #define KEY_GPIO_Port GPIOA
+#define ADC_RST_Pin GPIO_PIN_2
+#define ADC_RST_GPIO_Port GPIOA
+#define ADC_RSV_Pin GPIO_PIN_3
+#define ADC_RSV_GPIO_Port GPIOA
+#define SPI1_CS0_Pin GPIO_PIN_4
+#define SPI1_CS0_GPIO_Port GPIOA
 #define LED_Pin GPIO_PIN_15
 #define LED_GPIO_Port GPIOA
 
