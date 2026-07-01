@@ -127,6 +127,7 @@ uint8_t UserTxBufferFS[APP_TX_DATA_SIZE];
 /* USER CODE BEGIN PRIVATE_VARIABLES */
 static USBCDC_Frame_t usbcdc_frame;
 static volatile uint8_t usbcdc_frame_ready = 0;
+static volatile uint8_t scan_process_pending = 0;
 static uint8_t usbcdc_parser_state = 0;
 static uint8_t usbcdc_payload_index = 0;
 
@@ -433,6 +434,12 @@ static void USBCDC_ProcessByte(uint8_t byte)
 
 void USBCDC_Service(void)
 {
+  if (scan_process_pending)
+  {
+    scan_process_pending = 0;
+    IMG_Scan_Process();
+  }
+
   if (!usbcdc_frame_ready)
   {
     return;
@@ -676,8 +683,7 @@ int16_t* Generate_Voltage_Array(int size, int16_t range) {
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     if (htim->Instance == TIM6) {
-        // 用户定时任务
-        IMG_Scan_Process();
+        scan_process_pending = 1;
     }
 }
 
