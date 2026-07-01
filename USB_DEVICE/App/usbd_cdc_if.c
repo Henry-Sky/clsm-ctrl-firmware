@@ -503,7 +503,6 @@ void USBCDC_Service(void)
       scan_curr_row = 0;
       scan_curr_col = 0;
       HAL_TIM_Base_Start_IT(&htim6);
-      USBCDC_SendFrame(USBCDC_IMG_SCAN, (const uint8_t *)"SCAN START", 10);
       break;
     }
 
@@ -516,7 +515,7 @@ void IMG_Scan_Process(void) {
     if (scan_voltage_arr == NULL) {
         return;
     }
-    if (scan_curr_row == scan_img_size && scan_curr_col == 0) {
+    if (scan_curr_row == scan_img_size) {
         HAL_TIM_Base_Stop_IT(&htim6);
         free(scan_voltage_arr);
         scan_voltage_arr = NULL;
