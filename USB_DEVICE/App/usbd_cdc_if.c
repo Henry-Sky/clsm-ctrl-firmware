@@ -133,6 +133,7 @@ static uint8_t usbcdc_payload_index = 0;
 int16_t *scan_voltage_arr;
 uint16_t scan_curr_row;
 uint16_t scan_curr_col;
+uint16_t scan_img_size;
 
 /* USER CODE END PRIVATE_VARIABLES */
 
@@ -150,6 +151,7 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 /* USER CODE BEGIN EXPORTED_VARIABLES */
 extern SPI_HandleTypeDef hspi1;
 extern SPI_HandleTypeDef hspi2;
+extern TIM_HandleTypeDef htim6;
 
 /* USER CODE END EXPORTED_VARIABLES */
 
@@ -179,6 +181,7 @@ void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data);
 uint16_t SPI_ADC_Read_Reg(uint8_t addr);
 uint16_t SPI_ADC_Read(void);
 int16_t* Generate_Voltage_Array(int size, int16_t range);
+void IMG_Scan_Process(void);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -486,16 +489,76 @@ void USBCDC_Service(void)
     }
     case USBCDC_IMG_SCAN:
     {
-      uint16_t img_size = usbcdc_frame.payload[0] << 8 | usbcdc_frame.payload[1];
+      scan_img_size = usbcdc_frame.payload[0] << 8 | usbcdc_frame.payload[1];
       uint16_t img_voltage_range = usbcdc_frame.payload[2] << 8 | usbcdc_frame.payload[3];
       uint16_t img_scan_freq = usbcdc_frame.payload[4] << 8 | usbcdc_frame.payload[5];
-      scan_voltage_arr = Generate_Voltage_Array(img_size, img_voltage_range);
+      scan_voltage_arr = Generate_Voltage_Array(scan_img_size, img_voltage_range);
+      scan_curr_row = 0;
+      scan_curr_col = 0;
+      HAL_TIM_Base_Start_IT(&htim6);
+      USBCDC_SendFrame(USBCDC_IMG_SCAN, (const uint8_t *)"SCAN START", 10);
       break;
     }
 
     default:
       break;
   }
+}
+
+void IMG_Scan_Process(void) {
+    if (scan_voltage_arr == NULL) {
+        return;
+    }
+    if (scan_curr_row == scan_img_size && scan_curr_col == 0) {
+        HAL_TIM_Base_Stop_IT(&htim6);
+        free(scan_voltage_arr);
+        scan_voltage_arr = NULL;
+        return;
+    }
+    int16_t dac_col_mv = scan_voltage_arr[scan_curr_col];
+    SPI2_DAC_Write(dac_col_mv, 0);
+    int16_t dac_row_mv = scan_voltage_arr[scan_curr_row];
+    SPI2_DAC_Write(dac_row_mv, 1);
+    uint16_t adc_values[3];
+    for (int i = 0; i < 3; i++) {
+      adc_values[i] = SPI_ADC_Read();
+    }
+    int a = abs(adc_values[0] - adc_values[1]);
+    int b = abs(adc_values[0] - adc_values[2]);
+    int c = abs(adc_values[1] - adc_values[2]);
+    uint16_t adc_value;
+    if (a < b && a < c) {
+      adc_value = (adc_values[0] + adc_values[1]) / 2;
+    } else if (b < a && b < c) {
+      adc_value = (adc_values[0] + adc_values[2]) / 2;
+    } else {
+      adc_value = (adc_values[1] + adc_values[2]) / 2;
+    }
+    uint8_t payload[6];
+    payload[0] = (uint8_t)(scan_curr_row >> 8);
+    payload[1] = (uint8_t)(scan_curr_row & 0xFF);
+    payload[2] = (uint8_t)(scan_curr_col >> 8); 
+    payload[3] = (uint8_t)(scan_curr_col & 0xFF);
+    payload[4] = (uint8_t)(adc_value >> 8);
+    payload[5] = (uint8_t)(adc_value & 0xFF);
+    USBCDC_SendFrame(USBCDC_IMG_SCAN, (const uint8_t *)payload, sizeof(payload));
+    if (scan_curr_row % 2 == 0) {
+        // 偶数行：从左到右
+        if (scan_curr_col < scan_img_size - 1) {
+            scan_curr_col++;           // 正常右移
+        } else {
+            scan_curr_row++;           // 到达右边界，换行
+            // scan_curr_col 保持不变（下一行从这里开始向左）
+        }
+    } else {
+        // 奇数行：从右到左
+        if (scan_curr_col > 0) {
+            scan_curr_col--;           // 正常左移
+        } else {
+            scan_curr_row++;           // 到达左边界，换行
+            // scan_curr_col 保持不变（下一行从这里开始向右）
+        }
+    }
 }
 
 uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len)
@@ -608,6 +671,14 @@ int16_t* Generate_Voltage_Array(int size, int16_t range) {
     }
     
     return arr;
+}
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM6) {
+        // 用户定时任务
+        IMG_Scan_Process();
+    }
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
