@@ -130,6 +130,10 @@ static volatile uint8_t usbcdc_frame_ready = 0;
 static uint8_t usbcdc_parser_state = 0;
 static uint8_t usbcdc_payload_index = 0;
 
+int16_t *scan_voltage_arr;
+uint16_t scan_curr_row;
+uint16_t scan_curr_col;
+
 /* USER CODE END PRIVATE_VARIABLES */
 
 /**
@@ -174,6 +178,7 @@ uint16_t spi1_read_write_16bit(uint16_t txdata);
 void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data);
 uint16_t SPI_ADC_Read_Reg(uint8_t addr);
 uint16_t SPI_ADC_Read(void);
+int16_t* Generate_Voltage_Array(int size, int16_t range);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -479,6 +484,14 @@ void USBCDC_Service(void)
       USBCDC_SendFrame(USBCDC_ADC_READ, adc_payload, sizeof(adc_payload));
       break;
     }
+    case USBCDC_IMG_SCAN:
+    {
+      uint16_t img_size = usbcdc_frame.payload[0] << 8 | usbcdc_frame.payload[1];
+      uint16_t img_voltage_range = usbcdc_frame.payload[2] << 8 | usbcdc_frame.payload[3];
+      uint16_t img_scan_freq = usbcdc_frame.payload[4] << 8 | usbcdc_frame.payload[5];
+      scan_voltage_arr = Generate_Voltage_Array(img_size, img_voltage_range);
+      break;
+    }
 
     default:
       break;
@@ -574,6 +587,27 @@ void CM_ADC_Init(void) {
   ADC_RST_HIGH;
   HAL_Delay(29);
   SPI_ADC_Write_Reg(RANGE_SEL_REG, 0x0003); //  选择±5.12V的量程
+}
+
+int16_t* Generate_Voltage_Array(int size, int16_t range) {
+    if (size <= 0 || range < 0) {
+        return NULL;
+    }
+    
+    int16_t* arr = (int16_t*)malloc(size * sizeof(int16_t));
+    if (arr == NULL) {
+        return NULL;
+    }
+    
+    // 计算区间宽度：[-range, +range] 包含 2*range + 1 个值
+    int32_t span = (int32_t)range * 2 + 1;  // 用 int32_t 避免溢出
+    
+    for (int i = 0; i < size; i++) {
+        int32_t r = rand() % span;            // [0, 2*range]
+        arr[i] = (int16_t)(r - range);         // [-range, +range]
+    }
+    
+    return arr;
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
