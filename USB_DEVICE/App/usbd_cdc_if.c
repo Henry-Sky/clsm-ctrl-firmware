@@ -63,6 +63,8 @@
   */
 
 /* USER CODE BEGIN PRIVATE_DEFINES */
+#define   TIM6_CLK_HZ       72000000u
+
 #define   CS1_LOW           HAL_GPIO_WritePin(SPI2_CS1_GPIO_Port, SPI2_CS1_Pin, GPIO_PIN_RESET)
 #define   CS1_HIGH          HAL_GPIO_WritePin(SPI2_CS1_GPIO_Port, SPI2_CS1_Pin, GPIO_PIN_SET)
 #define   CS2_LOW           HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_RESET)
@@ -184,6 +186,7 @@ uint16_t SPI_ADC_Read_Reg(uint8_t addr);
 uint16_t SPI_ADC_Read(void);
 int16_t* Generate_Voltage_Array(int size, int16_t range);
 void IMG_Scan_Process(void);
+void TIM6_SetFrequency(uint16_t freq);
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */
 
@@ -503,6 +506,7 @@ void USBCDC_Service(void)
       scan_voltage_arr = Generate_Voltage_Array(scan_img_size, img_voltage_range);
       scan_curr_row = 0;
       scan_curr_col = 0;
+      TIM6_SetFrequency(img_scan_freq);
       HAL_TIM_Base_Start_IT(&htim6);
       break;
     }
@@ -697,6 +701,29 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     if (htim->Instance == TIM6) {
         scan_process_pending = 1;
     }
+}
+
+void TIM6_SetFrequency(uint16_t freq)
+{
+    if (freq == 0) freq = 1000;     // 默认 1000Hz
+    
+    // 固定预分频：72MHz → 1MHz (PSC = 72)
+    // ARR 直接对应微秒级，便于计算
+    uint16_t psc = (uint16_t)((TIM6_CLK_HZ / 1000000u) - 1);  // PSC = 72
+    uint16_t arr = (uint16_t)((1000000u / freq) - 1);         // ARR = (1MHz / freq) - 1
+    
+    // 关闭更新中断，防止参数切换时产生异常中断
+    __HAL_TIM_DISABLE_IT(&htim6, TIM_IT_UPDATE);
+    
+    // 设置预分频和自动重装载值
+    __HAL_TIM_SET_PRESCALER(&htim6, psc);
+    __HAL_TIM_SET_AUTORELOAD(&htim6, arr);
+    
+    // 手动产生更新事件，使新参数立即生效并清零计数器
+    htim6.Instance->EGR = TIM_EGR_UG;
+    
+    // 重新开启更新中断
+    __HAL_TIM_ENABLE_IT(&htim6, TIM_IT_UPDATE);
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
