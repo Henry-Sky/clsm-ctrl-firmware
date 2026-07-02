@@ -23,6 +23,7 @@
 
 /* USER CODE BEGIN INCLUDE */
 #include "main.h"
+#include <math.h>
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -131,10 +132,10 @@ static volatile uint8_t scan_process_pending = 0;
 static uint8_t usbcdc_parser_state = 0;
 static uint8_t usbcdc_payload_index = 0;
 
-int16_t *scan_voltage_arr;
-uint16_t scan_curr_row;
-uint16_t scan_curr_col;
-uint16_t scan_img_size;
+int16_t *scan_voltage_arr = NULL;
+uint16_t scan_curr_row = 0;
+uint16_t scan_curr_col = 0;
+uint16_t scan_img_size = 512;
 
 /* USER CODE END PRIVATE_VARIABLES */
 
@@ -517,14 +518,17 @@ void IMG_Scan_Process(void) {
     }
     if (scan_curr_row == scan_img_size) {
         HAL_TIM_Base_Stop_IT(&htim6);
+        scan_process_pending = 0;
         free(scan_voltage_arr);
         scan_voltage_arr = NULL;
         return;
     }
     int16_t dac_col_mv = scan_voltage_arr[scan_curr_col];
-    SPI2_DAC_Write(dac_col_mv, 0);
+    uint16_t dac_col_value = Voltage_to_DAC(dac_col_mv);
+    SPI2_DAC_Write(dac_col_value, 0);
     int16_t dac_row_mv = scan_voltage_arr[scan_curr_row];
-    SPI2_DAC_Write(dac_row_mv, 1);
+    uint16_t dac_row_value = Voltage_to_DAC(dac_row_mv);
+    SPI2_DAC_Write(dac_row_value, 1);
     uint16_t adc_values[3];
     for (int i = 0; i < 3; i++) {
       adc_values[i] = SPI_ADC_Read();
@@ -668,12 +672,21 @@ int16_t* Generate_Voltage_Array(int size, int16_t range) {
         return NULL;
     }
     
-    // 计算区间宽度：[-range, +range] 包含 2*range + 1 个值
-    int32_t span = (int32_t)range * 2 + 1;  // 用 int32_t 避免溢出
+    // 等差数列：从 -range 到 +range，共 size 个点
+    // 步长 = (终点 - 起点) / (size - 1)
+    // 注意：当 size == 1 时，直接返回 0（中点）
+    
+    if (size == 1) {
+        arr[0] = 0;
+        return arr;
+    }
+    
+    // 使用浮点计算步长，确保精度，最后转回 int16_t
+    double step = (double)(2 * range) / (size - 1);
     
     for (int i = 0; i < size; i++) {
-        int32_t r = rand() % span;            // [0, 2*range]
-        arr[i] = (int16_t)(r - range);         // [-range, +range]
+        double val = -range + step * i;      // 线性插值
+        arr[i] = (int16_t)round(val);         // 四舍五入取整
     }
     
     return arr;
