@@ -23,7 +23,7 @@
 
 /* USER CODE BEGIN INCLUDE */
 #include "main.h"
-#include <math.h>
+#include <stdlib.h>
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -70,8 +70,8 @@
 #define   CS2_LOW           HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_RESET)
 #define   CS2_HIGH          HAL_GPIO_WritePin(SPI2_CS2_GPIO_Port, SPI2_CS2_Pin, GPIO_PIN_SET)
 
-#define DAC_RANGE_MV        5000    // DAC输出范围
-#define ADC_RANGE_MV        5120    // ADC输入范围
+#define DAC_RANGE_MV        5000    // DAC模块输出量程 ±5000mV(模块规格决定,固件钳位依据)
+#define ADC_RANGE_MV        5120    // ADC模块输入量程 ±5120mV(必须与 CM_ADC_Init 写入的量程码一致)
 
 // ADC宏定义
 #define ADC_RANGE_12288mV   0x0000
@@ -95,6 +95,9 @@
 #define   ADC_RST_LOW       HAL_GPIO_WritePin(ADC_RST_GPIO_Port, ADC_RST_Pin, GPIO_PIN_RESET)
 #define   ADC_RST_HIGH      HAL_GPIO_WritePin(ADC_RST_GPIO_Port, ADC_RST_Pin, GPIO_PIN_SET)
 #define   ADC_RVS           HAL_GPIO_ReadPin(ADC_RVS_GPIO_Port, ADC_RVS_Pin)
+// 扫描限制与保护
+#define SCAN_MAX_SIZE          4096u    // 扫描最大边长(电压数组受 RAM 限制)
+#define ADC_RVS_TIMEOUT        1000000u // ADC_RVS 忙等超时(循环计数,约几十ms)
 
 /* USER CODE END PRIVATE_DEFINES */
 
@@ -177,6 +180,8 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *pbuf, uint32_t *Len, uint8_t epnum);
 /* USER CODE BEGIN PRIVATE_FUNCTIONS_DECLARATION */
 static void USBCDC_ResetParser(void);
 static void USBCDC_ProcessByte(uint8_t byte);
+static void Scan_Stop(void);
+static uint8_t ADC_WaitReady(uint32_t timeout);
 uint16_t Voltage_to_DAC(int16_t value_mV);
 void SPI2_DAC_Write(uint16_t value, int channel);
 int16_t ADC_to_Voltage(uint16_t adc_value);
@@ -184,7 +189,7 @@ uint16_t spi1_read_write_16bit(uint16_t txdata);
 void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data);
 uint16_t SPI_ADC_Read_Reg(uint8_t addr);
 uint16_t SPI_ADC_Read(void);
-int16_t* Generate_Voltage_Array(int size, int16_t range);
+int16_t* Generate_Voltage_Array(int size, int range);
 void IMG_Scan_Process(void);
 void TIM6_SetFrequency(uint16_t freq);
 
@@ -239,6 +244,8 @@ static int8_t CDC_DeInit_FS(void)
 static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 {
   /* USER CODE BEGIN 5 */
+  UNUSED(pbuf);
+  UNUSED(length);
   switch(cmd)
   {
     case CDC_SEND_ENCAPSULATED_COMMAND:
@@ -347,6 +354,9 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len)
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 7 */
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
+  if (hcdc == NULL){
+    return USBD_FAIL;
+  }
   if (hcdc->TxState != 0){
     return USBD_BUSY;
   }
@@ -438,6 +448,8 @@ static void USBCDC_ProcessByte(uint8_t byte)
 
 void USBCDC_Service(void)
 {
+  USBCDC_Frame_t frame;
+
   if (scan_process_pending)
   {
     scan_process_pending = 0;
@@ -449,25 +461,31 @@ void USBCDC_Service(void)
     return;
   }
 
+  /* 临界区快照:USB 中断随时可能改写 usbcdc_frame(收到新 SOF 时还会 memset),
+   * 必须在关中断下把帧复制出来再处理,防止撕裂 */
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  frame = usbcdc_frame;
   usbcdc_frame_ready = 0;
+  __set_PRIMASK(primask);
 
-  switch (usbcdc_frame.cmd)
+  switch (frame.cmd)
   {
     case USBCDC_CMD_PING:
       USBCDC_SendFrame(USBCDC_CMD_PING, (const uint8_t *)"OK", 2);
       break;
 
     case USBCDC_CMD_LED_SET:
-      if (usbcdc_frame.len > 0u)
+      if (frame.len > 0u)
       {
         HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin,
-                          (usbcdc_frame.payload[0] != 0u) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+                          (frame.payload[0] != 0u) ? GPIO_PIN_RESET : GPIO_PIN_SET);
       }
       USBCDC_SendFrame(USBCDC_CMD_STATUS, (const uint8_t *)"LED", 3);
       break;
 
     case USBCDC_CMD_ECHO:
-      USBCDC_SendFrame(USBCDC_CMD_ECHO, usbcdc_frame.payload, usbcdc_frame.len);
+      USBCDC_SendFrame(USBCDC_CMD_ECHO, frame.payload, frame.len);
       break;
 
     case USBCDC_CMD_STATUS:
@@ -478,36 +496,79 @@ void USBCDC_Service(void)
     }
     case USBCDC_DAC_SET:
     {
-      uint8_t channel_index = usbcdc_frame.payload[0];
-      int16_t mV_value = (int16_t)(usbcdc_frame.payload[1] << 8 | usbcdc_frame.payload[2]);
-      uint16_t dac_value = Voltage_to_DAC(mV_value);
+      if (frame.len < 3u)
+      {
+        break;
+      }
+      uint8_t channel_index = frame.payload[0];
+      int16_t mV_value = (int16_t)(frame.payload[1] << 8 | frame.payload[2]);
+      uint16_t dac_value = Voltage_to_DAC(mV_value);   /* 内部钳位到 ±DAC_RANGE_MV */
       SPI2_DAC_Write(dac_value, channel_index);
-      USBCDC_SendFrame(USBCDC_DAC_SET, (const uint8_t *)usbcdc_frame.payload, 3);
+      USBCDC_SendFrame(USBCDC_DAC_SET, (const uint8_t *)frame.payload, 3);
       break;
     }
     case USBCDC_ADC_READ:
     {
-      int8_t read_times = usbcdc_frame.payload[0];
-      uint8_t adc_payload[2 * read_times];
-      for (int8_t i = 0; i < read_times; ++i) {
+      if (frame.len < 1u)
+      {
+        break;
+      }
+      uint8_t read_times = frame.payload[0];
+      if (read_times < 1u)   read_times = 1u;
+      if (read_times > 16u)  read_times = 16u;   /* 发送缓冲上限 */
+      uint8_t adc_payload[32];
+      for (uint8_t i = 0; i < read_times; ++i) {
         uint16_t adc_value = SPI_ADC_Read();
         int16_t mV_value = ADC_to_Voltage(adc_value);
         adc_payload[2 * i] = (uint8_t)(mV_value >> 8);
         adc_payload[2 * i + 1] = (uint8_t)(mV_value & 0xFF);
       }
-      USBCDC_SendFrame(USBCDC_ADC_READ, adc_payload, sizeof(adc_payload));
+      USBCDC_SendFrame(USBCDC_ADC_READ, adc_payload, (uint8_t)(2u * read_times));
       break;
     }
     case USBCDC_IMG_SCAN:
     {
-      scan_img_size = usbcdc_frame.payload[0] << 8 | usbcdc_frame.payload[1];
-      uint16_t img_voltage_range = usbcdc_frame.payload[2] << 8 | usbcdc_frame.payload[3];
-      uint16_t img_scan_freq = usbcdc_frame.payload[4] << 8 | usbcdc_frame.payload[5];
-      scan_voltage_arr = Generate_Voltage_Array(scan_img_size, img_voltage_range);
-      scan_curr_row = 0;
-      scan_curr_col = 0;
-      TIM6_SetFrequency(img_scan_freq);
-      HAL_TIM_Base_Start_IT(&htim6);
+      if (frame.len != 6u)
+      {
+        break;
+      }
+      uint16_t req_size = (uint16_t)(frame.payload[0] << 8 | frame.payload[1]);
+      uint16_t img_voltage_range = (uint16_t)(frame.payload[2] << 8 | frame.payload[3]);
+      uint16_t img_scan_freq = (uint16_t)(frame.payload[4] << 8 | frame.payload[5]);
+      /* 应答: [0]=状态 1成功/0拒绝, [1:3]=扫描前 ADC 采样(mV,有符号),
+       * 用于上位机判定扫描期间输入电平是否正常 */
+      uint8_t ack[3] = {0u, 0u, 0u};
+
+      /* 边长必须为偶数(蛇形扫描终点判定依赖),且受内存限制 */
+      if (req_size >= 2u && req_size <= SCAN_MAX_SIZE && ((req_size & 1u) == 0u))
+      {
+        Scan_Stop();   /* 若旧扫描仍在进行:先停定时器并释放旧数组,防泄漏 */
+        scan_voltage_arr = Generate_Voltage_Array((int)req_size, (int)img_voltage_range);
+        if (scan_voltage_arr != NULL)
+        {
+          scan_img_size = req_size;
+          scan_curr_row = 0;
+          scan_curr_col = 0;
+          int16_t mv0 = ADC_to_Voltage(SPI_ADC_Read());   /* 扫描前采样 */
+          ack[0] = 1u;
+          ack[1] = (uint8_t)(((uint16_t)mv0 >> 8) & 0xFFu);
+          ack[2] = (uint8_t)((uint16_t)mv0 & 0xFFu);
+          TIM6_SetFrequency(img_scan_freq);
+          HAL_TIM_Base_Start_IT(&htim6);
+        }
+      }
+      USBCDC_SendFrame(USBCDC_IMG_SCAN, ack, 3);
+      break;
+    }
+    case USBCDC_CMD_SCAN_STOP:
+    {
+      Scan_Stop();
+      /* 显式停止:DAC 回中(0mV),光束回到视场中心;
+       * 扫描自然完成/Loop 重启走 Scan_Stop 但不归零,避免每帧全幅跳变 */
+      SPI2_DAC_Write(Voltage_to_DAC(0), 0);
+      SPI2_DAC_Write(Voltage_to_DAC(0), 1);
+      uint8_t status = 1u;
+      USBCDC_SendFrame(USBCDC_CMD_SCAN_STOP, &status, 1);
       break;
     }
 
@@ -521,10 +582,7 @@ void IMG_Scan_Process(void) {
         return;
     }
     if (scan_curr_row == scan_img_size) {
-        HAL_TIM_Base_Stop_IT(&htim6);
-        scan_process_pending = 0;
-        free(scan_voltage_arr);
-        scan_voltage_arr = NULL;
+        Scan_Stop();
         return;
     }
     int16_t dac_col_mv = scan_voltage_arr[scan_curr_col];
@@ -594,9 +652,12 @@ uint8_t USBCDC_SendFrame(uint8_t cmd, const uint8_t *payload, uint8_t len)
   return CDC_Transmit_FS(frame, (uint16_t)(3u + len));
 }
 
+/* mV → DAC 码值:钳位到 ±DAC_RANGE_MV,整数四舍五入,保证输出落在 0~65535 */
 uint16_t Voltage_to_DAC(int16_t value_mV) {
-    double scaled = (value_mV + DAC_RANGE_MV) / (double)(DAC_RANGE_MV * 2);
-    return (uint16_t)(scaled * 65535);
+    int32_t mv = value_mV;
+    if (mv < -DAC_RANGE_MV) mv = -DAC_RANGE_MV;
+    if (mv >  DAC_RANGE_MV) mv =  DAC_RANGE_MV;
+    return (uint16_t)(((mv + DAC_RANGE_MV) * 65535 + DAC_RANGE_MV) / (2 * DAC_RANGE_MV));
 }
 
 void SPI2_DAC_Write(uint16_t value, int channel) {
@@ -613,9 +674,11 @@ void SPI2_DAC_Write(uint16_t value, int channel) {
   }
 }
 
+/* ADC 码值 → mV:整数四舍五入(远离零),±5120mV 两端精确 */
 int16_t ADC_to_Voltage(uint16_t adc_value) {
-  double scaled = (adc_value - 0x8000) / 32768.0;
-  return (int16_t)(scaled * ADC_RANGE_MV);
+    int32_t num = (int32_t)adc_value * ADC_RANGE_MV - 32768 * ADC_RANGE_MV;
+    num = (num >= 0) ? (num + 16384) / 32768 : (num - 16384) / 32768;
+    return (int16_t)num;
 }
 
 uint16_t spi1_read_write_16bit(uint16_t txdata) {
@@ -624,9 +687,42 @@ uint16_t spi1_read_write_16bit(uint16_t txdata) {
     return rxdata;
 }
 
+/* 等待 ADC 就绪,带超时防止硬件异常时主循环死等挂死;返回 1=就绪 0=超时 */
+static uint8_t ADC_WaitReady(uint32_t timeout)
+{
+  while (!ADC_RVS)
+  {
+    if (--timeout == 0u)
+    {
+      return 0u;
+    }
+  }
+  return 1u;
+}
+
+/* 停止扫描:关定时器、释放电压数组、复位坐标。可重复调用 */
+static void Scan_Stop(void)
+{
+  HAL_TIM_Base_Stop_IT(&htim6);
+  scan_process_pending = 0;
+  if (scan_voltage_arr != NULL)
+  {
+    free(scan_voltage_arr);
+    scan_voltage_arr = NULL;
+  }
+  scan_curr_row = 0;
+  scan_curr_col = 0;
+}
+
 void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data) {
+  if (!ADC_WaitReady(ADC_RVS_TIMEOUT)) {
+    return;
+  }
   CS0_HIGH;
-  while(!ADC_RVS);
+  /* 原版时序:CS 高电平期间等待 RVS 就绪(有界版),再拉低写寄存器 */
+  if (!ADC_WaitReady(ADC_RVS_TIMEOUT)) {
+    return;
+  }
   CS0_LOW;
   spi1_read_write_16bit((0xD0<<8) | addr);
 	spi1_read_write_16bit(data);
@@ -635,13 +731,17 @@ void SPI_ADC_Write_Reg(uint8_t addr, uint16_t data) {
 
 uint16_t SPI_ADC_Read_Reg(uint8_t addr) {
   uint16_t data;
-  while(!ADC_RVS);
+  if (!ADC_WaitReady(ADC_RVS_TIMEOUT)) {
+    return 0;
+  }
   CS0_LOW;
   spi1_read_write_16bit((0xC8<<8)|addr);
 	spi1_read_write_16bit(0x0000);
   CS0_HIGH;
 
-  while(!ADC_RVS);
+  if (!ADC_WaitReady(ADC_RVS_TIMEOUT)) {
+    return 0;
+  }
   CS0_LOW;
 	data = spi1_read_write_16bit(0x0000);
   CS0_HIGH;
@@ -651,7 +751,9 @@ uint16_t SPI_ADC_Read_Reg(uint8_t addr) {
 
 uint16_t SPI_ADC_Read(void) {
   uint16_t data;
-  while (!ADC_RVS);
+  if (!ADC_WaitReady(ADC_RVS_TIMEOUT)) {
+    return 0x8000u;   /* 超时:返回 0V 中点码值 */
+  }
   CS0_LOW;
   data = spi1_read_write_16bit(0x0000);
   CS0_HIGH;
@@ -663,36 +765,40 @@ void CM_ADC_Init(void) {
   HAL_Delay(29);
   ADC_RST_HIGH;
   HAL_Delay(29);
-  SPI_ADC_Write_Reg(RANGE_SEL_REG, 0x0003); //  选择±5.12V的量程
+  /* 量程写入:保持经真机验证的原始流程。
+   * 不做回读校验——读寄存器协议(0xC8)未在真机验证,禁止在开机路径使用 */
+  SPI_ADC_Write_Reg(RANGE_SEL_REG, ADC_RANGE_5120mV);
 }
 
-int16_t* Generate_Voltage_Array(int size, int16_t range) {
+int16_t* Generate_Voltage_Array(int size, int range) {
     if (size <= 0 || range < 0) {
         return NULL;
     }
-    
-    int16_t* arr = (int16_t*)malloc(size * sizeof(int16_t));
+
+    int16_t* arr = (int16_t*)malloc((size_t)size * sizeof(int16_t));
     if (arr == NULL) {
         return NULL;
     }
-    
-    // 等差数列：从 -range 到 +range，共 size 个点
-    // 步长 = (终点 - 起点) / (size - 1)
-    // 注意：当 size == 1 时，直接返回 0（中点）
-    
+
+    // 量程钳位到 DAC 输出范围,防止 int16 回绕和 DAC 超程
+    if (range > DAC_RANGE_MV) {
+        range = DAC_RANGE_MV;
+    }
+
+    // 等差数列:从 -range 到 +range,共 size 个点
+    // size == 1 时直接返回中点 0
     if (size == 1) {
         arr[0] = 0;
         return arr;
     }
-    
-    // 使用浮点计算步长，确保精度，最后转回 int16_t
-    double step = (double)(2 * range) / (size - 1);
-    
+
+    // 整数线性插值 + 四舍五入:arr[i] = -range + round(2*range*i/(size-1))
+    int32_t total = 2 * range;
+    int32_t denom = size - 1;
     for (int i = 0; i < size; i++) {
-        double val = -range + step * i;      // 线性插值
-        arr[i] = (int16_t)round(val);         // 四舍五入取整
+        arr[i] = (int16_t)(-range + (total * i + denom / 2) / denom);
     }
-    
+
     return arr;
 }
 
@@ -705,23 +811,31 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
 void TIM6_SetFrequency(uint16_t freq)
 {
-    if (freq == 0) freq = 1000;     // 默认 1000Hz
-    
-    // 固定预分频：72MHz → 1MHz (PSC = 72)
-    // ARR 直接对应微秒级，便于计算
-    uint16_t psc = (uint16_t)((TIM6_CLK_HZ / 1000000u) - 1);  // PSC = 72
-    uint16_t arr = (uint16_t)((1000000u / freq) - 1);         // ARR = (1MHz / freq) - 1
-    
+    uint32_t f = freq;
+    if (f == 0u) f = 1000u;     // 默认 1000Hz
+
+    // 从 1MHz 计数基准开始;ARR 是 16 位,低频时按 10 倍增大 PSC 降低基准,
+    // 覆盖 1Hz~65535Hz 全范围(防止 ARR 溢出截断导致频率错误)
+    uint32_t counter_clk = 1000000u;
+    uint32_t psc = (TIM6_CLK_HZ / 1000000u) - 1u;   /* 71 */
+    uint32_t arr = (counter_clk / f) - 1u;
+    while (arr > 0xFFFFu)
+    {
+        psc = psc * 10u + 9u;       /* 71 → 719 → 7199,均在 16 位内 */
+        counter_clk /= 10u;
+        arr = (counter_clk / f) - 1u;
+    }
+
     // 关闭更新中断，防止参数切换时产生异常中断
     __HAL_TIM_DISABLE_IT(&htim6, TIM_IT_UPDATE);
-    
+
     // 设置预分频和自动重装载值
-    __HAL_TIM_SET_PRESCALER(&htim6, psc);
-    __HAL_TIM_SET_AUTORELOAD(&htim6, arr);
-    
+    __HAL_TIM_SET_PRESCALER(&htim6, (uint16_t)psc);
+    __HAL_TIM_SET_AUTORELOAD(&htim6, (uint16_t)arr);
+
     // 手动产生更新事件，使新参数立即生效并清零计数器
     htim6.Instance->EGR = TIM_EGR_UG;
-    
+
     // 重新开启更新中断
     __HAL_TIM_ENABLE_IT(&htim6, TIM_IT_UPDATE);
 }

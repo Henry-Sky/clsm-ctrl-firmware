@@ -75,6 +75,7 @@
 #define USBCDC_DAC_SET        0x05u
 #define USBCDC_ADC_READ       0x06u
 #define USBCDC_IMG_SCAN       0x07u
+#define USBCDC_CMD_SCAN_STOP  0x08u
 
 typedef struct
 {
